@@ -114,7 +114,7 @@ app.get('/api/recargas', auth, async (req, res) => {
   try {
     const rows = req.user.rol === 'administrador' || req.user.rol === 'empleado' || req.user.rol === 'cajero'
       ? await sql()`SELECT r.*, u.nombre AS usuario_nombre FROM recargas_tarjeta r LEFT JOIN usuarios u ON u.id = r.id_usuario ORDER BY r.fecha_registro DESC LIMIT 100`
-      : await sql()`SELECT id, codigo_seguimiento, numero_tarjeta, monto_calculado, estado_pago, canal_pago, fecha_registro FROM recargas_tarjeta WHERE id_usuario = ${req.user.id} ORDER BY fecha_registro DESC LIMIT 50`;
+      : await sql()`SELECT id, codigo_seguimiento, numero_tarjeta, monto_calculado, saldo_actual, estado_pago, canal_pago, fecha_registro FROM recargas_tarjeta WHERE id_usuario = ${req.user.id} ORDER BY fecha_registro DESC LIMIT 50`;
     res.json({ recargas: rows });
   } catch { res.status(500).json({ error: 'No se pudieron consultar las recargas.' }); }
 });
