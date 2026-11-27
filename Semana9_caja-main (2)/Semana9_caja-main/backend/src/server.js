@@ -83,6 +83,7 @@ app.post('/api/recargas', auth, async (req, res) => {
     const amount = Number(monto);
     if (!Number.isFinite(amount) || amount < 1 || amount > 500) return res.status(400).json({ error: 'El monto debe estar entre S/ 1 y S/ 500.' });
     if (!['pasarela', 'caja'].includes(canal_pago)) return res.status(400).json({ error: 'Canal de pago no válido.' });
+    if (!/^\d{10}$/.test(numero_tarjeta || '')) return res.status(400).json({ error: 'El número de tarjeta debe tener exactamente 10 dígitos.' });
     const code = 'MB-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
     const rows = await sql()`INSERT INTO recargas_tarjeta
       (codigo_seguimiento, numero_tarjeta, monto_recarga, monto_calculado, estado_pago, canal_pago, tarjeta_nueva, pase_universitario, id_usuario)
@@ -151,18 +152,56 @@ app.get('/api/caja/pendientes', auth, allow('administrador', 'cajero', 'empleado
   } catch { res.status(500).json({ error: 'No se pudieron cargar las operaciones de caja.' }); }
 });
 
-app.post('/api/caja/:id/pagar', auth, allow('administrador', 'cajero', 'empleado'), async (req, res) => {
+app.get('/api/caja/turno', auth, allow('administrador', 'cajero'), async (req, res) => {
+  try {
+    const rows = await sql()\`SELECT id, turno, fecha_apertura, monto_inicial FROM caja_turnos WHERE id_cajero = \${req.user.id} AND estado = 'abierto' ORDER BY fecha_apertura DESC LIMIT 1\`;
+    res.json({ turno: rows[0] || null });
+  } catch { res.status(500).json({ error: 'No se pudo consultar el turno de caja.' }); }
+});
+app.post('/api/caja/abrir', auth, allow('administrador', 'cajero'), async (req, res) => {
+  try {
+    const initial = Number(req.body?.monto_inicial);
+    if (!Number.isFinite(initial) || initial < 0 || initial > 100000) return res.status(400).json({ error: 'Ingresa un monto inicial válido.' });
+    const current = await sql()\`SELECT id FROM caja_turnos WHERE id_cajero = \${req.user.id} AND estado = 'abierto' LIMIT 1\`;
+    if (current[0]) return res.status(409).json({ error: 'Ya tienes un turno de caja abierto.' });
+    const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Lima', hour: '2-digit', hourCycle: 'h23' }).format(new Date()));
+    const shift = req.user.turno || (hour >= 6 && hour < 12 ? 'manana' : hour < 17 ? 'tarde' : 'noche');
+    const rows = await sql()\`INSERT INTO caja_turnos (id_cajero, turno, monto_inicial, estado, observaciones) VALUES (\${req.user.id}, \${shift}, \${initial}, 'abierto', 'Apertura desde MetroBus Lima') RETURNING id, turno, fecha_apertura, monto_inicial\`;
+    res.status(201).json({ turno: rows[0] });
+  } catch { res.status(500).json({ error: 'No se pudo abrir el turno de caja.' }); }
+});
+app.post('/api/caja/cerrar', auth, allow('administrador', 'cajero'), async (req, res) => {
+  try {
+    const open = await sql()\`SELECT id, monto_inicial FROM caja_turnos WHERE id_cajero = \${req.user.id} AND estado = 'abierto' ORDER BY fecha_apertura DESC LIMIT 1\`;
+    if (!open[0]) return res.status(409).json({ error: 'No tienes un turno abierto.' });
+    const totals = await sql()\`SELECT COALESCE(SUM(monto), 0)::numeric AS cobrado FROM pagos WHERE id_turno = \${open[0].id} AND estado = 'aprobado'\`;
+    const expected = Number(open[0].monto_inicial) + Number(totals[0].cobrado);
+    const counted = req.body?.monto_cierre == null || req.body?.monto_cierre === '' ? expected : Number(req.body.monto_cierre);
+    if (!Number.isFinite(counted) || counted < 0) return res.status(400).json({ error: 'El monto contado no es válido.' });
+    const rows = await sql()\`UPDATE caja_turnos SET estado = 'cerrado', fecha_cierre = now(), monto_cierre = \${counted}, observaciones = COALESCE(observaciones, '') || ' · Cierre desde MetroBus Lima' WHERE id = \${open[0].id} AND estado = 'abierto' RETURNING id, fecha_cierre, monto_inicial, monto_cierre\`;
+    res.json({ turno: rows[0], total_cobrado: Number(totals[0].cobrado), diferencia: counted - expected });
+  } catch { res.status(500).json({ error: 'No se pudo cerrar el turno de caja.' }); }
+});
+app.post('/api/caja/:id/pagar', auth, allow('administrador', 'cajero'), async (req, res) => {
   try {
     const id = Number(req.params.id);
-    const rows = await sql()`SELECT * FROM recargas_tarjeta WHERE id = ${id} AND estado_pago = 'pendiente' AND canal_pago = 'caja' LIMIT 1`;
-    if (!rows[0]) return res.status(404).json({ error: 'Operación pendiente no encontrada.' });
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Identificador no válido.' });
+    const turn = await sql()\`SELECT id FROM caja_turnos WHERE id_cajero = \${req.user.id} AND estado = 'abierto' ORDER BY fecha_apertura DESC LIMIT 1\`;
+    if (!turn[0]) return res.status(409).json({ error: 'Primero debes abrir tu turno de caja.' });
+    const pending = await sql()\`SELECT id, id_usuario, monto_calculado FROM recargas_tarjeta WHERE id = \${id} AND estado_pago = 'pendiente' AND canal_pago = 'caja' LIMIT 1\`;
+    if (!pending[0]) return res.status(404).json({ error: 'Operación pendiente no encontrada.' });
+    const received = Number(req.body?.monto_recibido), amount = Number(pending[0].monto_calculado);
+    if (!Number.isFinite(received) || received < amount) return res.status(400).json({ error: 'El efectivo recibido debe cubrir el total de la recarga.' });
     const operation = 'CAJA-' + Date.now().toString(36).toUpperCase();
-    const result = await sql()`UPDATE recargas_tarjeta SET estado_pago = 'pagado', estado = 'pagado', id_empleado = ${req.user.id}, fecha_pago = now(), saldo_actual = COALESCE(saldo_actual, 0) + monto_calculado
-      WHERE id = ${id} AND estado_pago = 'pendiente' RETURNING id, codigo_seguimiento, monto_calculado`;
-    if (!result[0]) return res.status(409).json({ error: 'La operación ya fue procesada.' });
-    await sql()`INSERT INTO pagos (codigo_operacion, id_registro, id_usuario, canal, metodo, monto, monto_recibido, vuelto, estado, id_cajero, verificado)
-      VALUES (${operation}, ${id}, ${rows[0].id_usuario}, 'caja', 'efectivo', ${rows[0].monto_calculado}, ${Number(req.body?.monto_recibido || rows[0].monto_calculado)}, ${Math.max(0, Number(req.body?.monto_recibido || rows[0].monto_calculado) - Number(rows[0].monto_calculado))}, 'aprobado', ${req.user.id}, true)`;
-    res.json({ operacion: operation, recarga: result[0] });
+    const paid = await sql()\`WITH updated AS (
+      UPDATE recargas_tarjeta SET estado_pago = 'pagado', estado = 'pagado', id_empleado = \${req.user.id}, fecha_pago = now(), saldo_actual = COALESCE(saldo_actual, 0) + monto_calculado
+      WHERE id = \${id} AND estado_pago = 'pendiente' AND canal_pago = 'caja' RETURNING id, codigo_seguimiento, monto_calculado
+    )
+    INSERT INTO pagos (codigo_operacion, id_registro, id_usuario, canal, metodo, monto, monto_recibido, vuelto, estado, id_cajero, id_turno, verificado)
+    SELECT \${operation}, updated.id, \${pending[0].id_usuario}, 'caja', 'efectivo', updated.monto_calculado, \${received}, \${received - amount}, 'aprobado', \${req.user.id}, \${turn[0].id}, true
+    FROM updated RETURNING codigo_operacion, monto, monto_recibido, vuelto\`;
+    if (!paid[0]) return res.status(409).json({ error: 'La operación ya fue procesada.' });
+    res.json({ pago: paid[0], vuelto: Number(paid[0].vuelto), codigo: pending[0].codigo_seguimiento });
   } catch { res.status(500).json({ error: 'No se pudo procesar el pago de caja.' }); }
 });
 
@@ -171,6 +210,57 @@ app.get('/api/admin/solicitudes', auth, allow('administrador', 'empleado'), asyn
     const rows = await sql()`SELECT * FROM solicitudes ORDER BY fecha_registro DESC LIMIT 100`;
     res.json({ solicitudes: rows });
   } catch { res.status(500).json({ error: 'No se pudieron consultar las solicitudes.' }); }
+});
+
+
+app.get('/api/admin/usuarios', auth, allow('administrador'), async (_req, res) => {
+  try {
+    const rows = await sql()\`SELECT id, nombre, correo, rol, turno, hora_inicio, hora_fin, fecha_registro FROM usuarios ORDER BY id DESC LIMIT 200\`;
+    res.json({ usuarios: rows });
+  } catch { res.status(500).json({ error: 'No se pudo cargar la lista de usuarios.' }); }
+});
+app.post('/api/admin/usuarios', auth, allow('administrador'), async (req, res) => {
+  try {
+    const { nombre, correo, contrasena, rol = 'empleado', turno = 'manana' } = req.body || {};
+    if (!nombre?.trim() || !/^\\S+@\\S+\\.\\S+$/.test(correo || '') || !contrasena || contrasena.length < 8) return res.status(400).json({ error: 'Completa nombre, correo válido y contraseña de 8 caracteres.' });
+    if (!['administrador', 'empleado', 'cajero', 'cliente'].includes(rol)) return res.status(400).json({ error: 'Rol no permitido.' });
+    const hash = await bcrypt.hash(contrasena, 12);
+    const rows = await sql()\`INSERT INTO usuarios (nombre, correo, contrasena, rol, turno) VALUES (\${nombre.trim()}, \${correo.toLowerCase().trim()}, \${hash}, \${rol}, \${['empleado','cajero'].includes(rol) ? turno : null}) RETURNING id, nombre, correo, rol, turno\`;
+    res.status(201).json({ usuario: rows[0] });
+  } catch (e) { if (e.code === '23505') return res.status(409).json({ error: 'Ese correo ya está registrado.' }); res.status(500).json({ error: 'No se pudo crear el usuario.' }); }
+});
+app.patch('/api/admin/usuarios/:id/rol', auth, allow('administrador'), async (req, res) => {
+  try {
+    const id = Number(req.params.id), { rol } = req.body || {};
+    if (!Number.isInteger(id) || !['administrador','empleado','cajero','cliente'].includes(rol)) return res.status(400).json({ error: 'Usuario o rol no válido.' });
+    if (id === Number(req.user.id) && rol !== 'administrador') return res.status(400).json({ error: 'No puedes quitarte tu propio rol de administrador.' });
+    const rows = await sql()\`UPDATE usuarios SET rol = \${rol} WHERE id = \${id} RETURNING id, nombre, correo, rol, turno\`;
+    if (!rows[0]) return res.status(404).json({ error: 'Usuario no encontrado.' });
+    res.json({ usuario: rows[0] });
+  } catch { res.status(500).json({ error: 'No se pudo actualizar el rol.' }); }
+});
+app.get('/api/empleado/tareas', auth, allow('administrador','empleado'), async (req, res) => {
+  try {
+    const [solicitudes, recargas] = await Promise.all([
+      sql()\`SELECT id, categoria, tipo, nombre, dni, correo, mensaje, fecha_registro FROM solicitudes WHERE estado = 'pendiente' AND (id_empleado IS NULL OR id_empleado = \${req.user.id}) ORDER BY fecha_registro ASC LIMIT 50\`,
+      sql()\`SELECT id, codigo_seguimiento, numero_tarjeta, monto_calculado, fecha_registro FROM recargas_tarjeta WHERE estado_pago = 'pagado' AND estado <> 'atendido' AND (id_empleado IS NULL OR id_empleado = \${req.user.id}) ORDER BY fecha_registro ASC LIMIT 50\`
+    ]);
+    res.json({ solicitudes, recargas });
+  } catch { res.status(500).json({ error: 'No se pudieron cargar las tareas.' }); }
+});
+app.post('/api/empleado/solicitudes/:id/atender', auth, allow('administrador','empleado'), async (req, res) => {
+  try {
+    const rows = await sql()\`UPDATE solicitudes SET estado = 'atendido', id_empleado = \${req.user.id}, turno_gestion = COALESCE(\${req.user.turno || null}, turno_gestion) WHERE id = \${Number(req.params.id)} AND estado = 'pendiente' AND (id_empleado IS NULL OR id_empleado = \${req.user.id}) RETURNING id, estado\`;
+    if (!rows[0]) return res.status(404).json({ error: 'La solicitud ya fue atendida o está asignada a otro empleado.' });
+    res.json({ solicitud: rows[0] });
+  } catch { res.status(500).json({ error: 'No se pudo actualizar la solicitud.' }); }
+});
+app.post('/api/empleado/recargas/:id/atender', auth, allow('administrador','empleado'), async (req, res) => {
+  try {
+    const rows = await sql()\`UPDATE recargas_tarjeta SET estado = 'atendido', id_empleado = \${req.user.id}, turno_gestion = COALESCE(\${req.user.turno || null}, turno_gestion) WHERE id = \${Number(req.params.id)} AND estado_pago = 'pagado' AND estado <> 'atendido' AND (id_empleado IS NULL OR id_empleado = \${req.user.id}) RETURNING id, codigo_seguimiento, estado\`;
+    if (!rows[0]) return res.status(404).json({ error: 'La recarga ya fue atendida o está asignada a otro empleado.' });
+    res.json({ recarga: rows[0] });
+  } catch { res.status(500).json({ error: 'No se pudo actualizar la recarga.' }); }
 });
 
 export default app;
