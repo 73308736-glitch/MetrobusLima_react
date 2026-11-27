@@ -545,3 +545,10 @@ html,body,#root,.app-shell{background:var(--surface);color:var(--ink)}
 .cashier-list{margin-top:34px}.cashier-list .dashboard-section-heading{display:flex;align-items:center;justify-content:space-between}
 .cash-input{width:120px}.cashier-page .table-wrap{margin-top:14px}
 @media(max-width:700px){.role-task-grid{grid-template-columns:1fr}.cashier-turn-card{align-items:stretch;flex-direction:column}.cashier-turn-card .field{min-width:0}.role-task-row{align-items:flex-start;flex-direction:column}.cashier-list .dashboard-section-heading{align-items:flex-start;gap:14px;flex-direction:column}}
+
+.admin-create-form{padding:20px;margin:20px 0 24px;background:#f7faff;border:1px solid #e2ebf5;border-radius:14px}
+.admin-create-form h3{font:800 15px Manrope;color:var(--navy);margin-bottom:16px}
+.admin-create-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:16px}
+.admin-create-form .field input,.admin-create-form .field select{min-width:0}
+@media(max-width:760px){.admin-create-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:520px){.admin-create-grid{grid-template-columns:1fr}}
