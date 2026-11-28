@@ -84,13 +84,13 @@ app.post('/api/recargas', auth, async (req, res) => {
     if (!Number.isFinite(amount) || amount < 1 || amount > 500) return res.status(400).json({ error: 'El monto debe estar entre S/ 1 y S/ 500.' });
     if (!['pasarela', 'caja'].includes(canal_pago)) return res.status(400).json({ error: 'Canal de pago no válido.' });
     if (!/^\d{10}$/.test(numero_tarjeta || '')) return res.status(400).json({ error: 'El número de tarjeta debe tener exactamente 10 dígitos.' });
-    const code = 'MB-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+    const code = 'MB' + Date.now().toString(36).toUpperCase().slice(-6) + Math.random().toString(36).slice(2, 6).toUpperCase();
     const rows = await sql()`INSERT INTO recargas_tarjeta
       (codigo_seguimiento, numero_tarjeta, monto_recarga, monto_calculado, estado_pago, canal_pago, tarjeta_nueva, pase_universitario, id_usuario)
       VALUES (${code}, ${numero_tarjeta || null}, ${amount}, ${amount}, 'pendiente', ${canal_pago}, ${!!tarjeta_nueva}, ${!!pase_universitario}, ${req.user.id})
       RETURNING id, codigo_seguimiento, monto_calculado, estado_pago, fecha_registro`;
     res.status(201).json({ recarga: rows[0] });
-  } catch { res.status(500).json({ error: 'No se pudo registrar la recarga.' }); }
+  } catch (e) { console.error('[MetroBus] Error registrando recarga:', { code: e.code, message: e.message, constraint: e.constraint }); res.status(500).json({ error: 'No se pudo registrar la recarga. Intenta nuevamente.' }); }
 });
 
 app.post('/api/recargas/:id/pago-simulado', auth, async (req, res) => {
@@ -144,7 +144,7 @@ app.post('/api/personal/recargas', auth, allow('administrador','empleado'), asyn
     if (!/^\d{10}$/.test(numero)) return res.status(400).json({ error: 'La tarjeta debe contener exactamente 10 dígitos.' });
     if (!Number.isFinite(amount) || amount < 1 || amount > 500) return res.status(400).json({ error: 'El monto debe estar entre S/ 1 y S/ 500.' });
     if (!['caja','pasarela'].includes(canal_pago)) return res.status(400).json({ error: 'Canal de pago no válido.' });
-    const code = 'MB-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2,6).toUpperCase();
+    const code = 'MB' + Date.now().toString(36).toUpperCase().slice(-6) + Math.random().toString(36).slice(2, 6).toUpperCase();
     const rows = await sql()`INSERT INTO recargas_tarjeta (codigo_seguimiento, numero_tarjeta, monto_recarga, monto_calculado, saldo_actual, estado, estado_pago, canal_pago, id_usuario, id_empleado, turno_gestion)
       VALUES (${code}, ${numero}, ${amount}, ${amount}, 0, 'registrado', 'pendiente', ${canal_pago}, ${id_usuario}, ${req.user.rol === 'empleado' ? req.user.id : null}, ${req.user.rol === 'empleado' ? (req.user.turno || null) : null})
       RETURNING id, codigo_seguimiento, numero_tarjeta, monto_calculado, estado, estado_pago, canal_pago, fecha_registro`;
