@@ -112,11 +112,68 @@ app.post('/api/recargas/:id/pago-simulado', auth, async (req, res) => {
 
 app.get('/api/recargas', auth, async (req, res) => {
   try {
-    const rows = req.user.rol === 'administrador' || req.user.rol === 'empleado' || req.user.rol === 'cajero'
-      ? await sql()`SELECT r.*, u.nombre AS usuario_nombre FROM recargas_tarjeta r LEFT JOIN usuarios u ON u.id = r.id_usuario ORDER BY r.fecha_registro DESC LIMIT 100`
-      : await sql()`SELECT id, codigo_seguimiento, numero_tarjeta, monto_calculado, saldo_actual, estado_pago, canal_pago, fecha_registro FROM recargas_tarjeta WHERE id_usuario = ${req.user.id} ORDER BY fecha_registro DESC LIMIT 50`;
+    let rows;
+    if (req.user.rol === 'administrador') {
+      rows = await sql()`SELECT r.*, u.nombre AS usuario_nombre FROM recargas_tarjeta r LEFT JOIN usuarios u ON u.id = r.id_usuario ORDER BY r.fecha_registro DESC LIMIT 200`;
+    } else if (req.user.rol === 'empleado') {
+      rows = await sql()`SELECT r.*, u.nombre AS usuario_nombre FROM recargas_tarjeta r LEFT JOIN usuarios u ON u.id = r.id_usuario WHERE r.id_empleado = ${req.user.id} OR r.turno_gestion = ${req.user.turno || null} ORDER BY r.fecha_registro DESC LIMIT 100`;
+    } else if (req.user.rol === 'cajero') {
+      rows = await sql()`SELECT r.*, u.nombre AS usuario_nombre FROM recargas_tarjeta r LEFT JOIN usuarios u ON u.id = r.id_usuario WHERE r.canal_pago = 'caja' ORDER BY r.fecha_registro DESC LIMIT 100`;
+    } else {
+      rows = await sql()`SELECT id, codigo_seguimiento, numero_tarjeta, monto_recarga, monto_calculado, saldo_actual, estado, estado_pago, canal_pago, fecha_registro FROM recargas_tarjeta WHERE id_usuario = ${req.user.id} ORDER BY fecha_registro DESC LIMIT 50`;
+    }
     res.json({ recargas: rows });
   } catch { res.status(500).json({ error: 'No se pudieron consultar las recargas.' }); }
+});
+
+app.patch('/api/cliente/recargas/:id', auth, allow('cliente'), async (req, res) => {
+  try {
+    const id = Number(req.params.id), numero = String(req.body?.numero_tarjeta || ''), monto = Number(req.body?.monto);
+    if (!Number.isInteger(id) || !/^\\d{10}$/.test(numero)) return res.status(400).json({ error: 'La tarjeta debe contener exactamente 10 dígitos.' });
+    if (!Number.isFinite(monto) || monto < 1 || monto > 500) return res.status(400).json({ error: 'El monto debe estar entre S/ 1 y S/ 500.' });
+    const rows = await sql()`UPDATE recargas_tarjeta SET numero_tarjeta = ${numero}, monto_recarga = ${monto}, monto_calculado = ${monto} WHERE id = ${id} AND id_usuario = ${req.user.id} AND estado = 'registrado' AND estado_pago = 'pendiente' RETURNING id, codigo_seguimiento, numero_tarjeta, monto_calculado, estado, estado_pago`;
+    if (!rows[0]) return res.status(409).json({ error: 'Solo puedes editar tus recargas pendientes que aún no fueron atendidas.' });
+    res.json({ recarga: rows[0] });
+  } catch { res.status(500).json({ error: 'No se pudo actualizar la recarga.' }); }
+});
+
+app.post('/api/personal/recargas', auth, allow('administrador','empleado'), async (req, res) => {
+  try {
+    const { numero_tarjeta, monto, id_usuario = null, canal_pago = 'caja' } = req.body || {};
+    const numero = String(numero_tarjeta || ''), amount = Number(monto);
+    if (!/^\\d{10}$/.test(numero)) return res.status(400).json({ error: 'La tarjeta debe contener exactamente 10 dígitos.' });
+    if (!Number.isFinite(amount) || amount < 1 || amount > 500) return res.status(400).json({ error: 'El monto debe estar entre S/ 1 y S/ 500.' });
+    if (!['caja','pasarela'].includes(canal_pago)) return res.status(400).json({ error: 'Canal de pago no válido.' });
+    const code = 'MB-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2,6).toUpperCase();
+    const rows = await sql()`INSERT INTO recargas_tarjeta (codigo_seguimiento, numero_tarjeta, monto_recarga, monto_calculado, saldo_actual, estado, estado_pago, canal_pago, id_usuario, id_empleado, turno_gestion)
+      VALUES (${code}, ${numero}, ${amount}, ${amount}, 0, 'registrado', 'pendiente', ${canal_pago}, ${id_usuario}, ${req.user.rol === 'empleado' ? req.user.id : null}, ${req.user.rol === 'empleado' ? (req.user.turno || null) : null})
+      RETURNING id, codigo_seguimiento, numero_tarjeta, monto_calculado, estado, estado_pago, canal_pago, fecha_registro`;
+    res.status(201).json({ recarga: rows[0] });
+  } catch { res.status(500).json({ error: 'No se pudo crear el registro de recarga.' }); }
+});
+
+app.patch('/api/admin/recargas/:id', auth, allow('administrador','empleado'), async (req, res) => {
+  try {
+    const id = Number(req.params.id), estado = req.body?.estado;
+    if (!Number.isInteger(id) || !['registrado','atendido','rechazado'].includes(estado)) return res.status(400).json({ error: 'Estado o identificador no válido.' });
+    const rows = await sql()`UPDATE recargas_tarjeta SET estado = ${estado}, id_empleado = ${req.user.id}, turno_gestion = COALESCE(${req.user.turno || null}, turno_gestion)
+      WHERE id = ${id} AND (${req.user.rol === 'administrador'} OR id_empleado = ${req.user.id} OR turno_gestion = ${req.user.turno || null}) RETURNING id, codigo_seguimiento, estado, estado_pago`;
+    if (!rows[0]) return res.status(404).json({ error: 'Recarga no encontrada o fuera de tu turno.' });
+    res.json({ recarga: rows[0] });
+  } catch { res.status(500).json({ error: 'No se pudo actualizar la recarga.' }); }
+});
+
+app.delete('/api/admin/recargas/:id', auth, allow('administrador','empleado'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Identificador no válido.' });
+    const rows = await sql()`DELETE FROM recargas_tarjeta AS r WHERE r.id = ${id}
+      AND (${req.user.rol === 'administrador'} OR r.id_empleado = ${req.user.id} OR r.turno_gestion = ${req.user.turno || null})
+      AND r.estado_pago <> 'pagado' AND NOT EXISTS (SELECT 1 FROM pagos p WHERE p.id_registro = r.id)
+      RETURNING r.id, r.codigo_seguimiento`;
+    if (!rows[0]) return res.status(409).json({ error: 'No se puede eliminar: verifica permisos, pagos asociados o estado de la recarga.' });
+    res.json({ eliminado: rows[0] });
+  } catch { res.status(500).json({ error: 'No se pudo eliminar el registro.' }); }
 });
 
 app.post('/api/solicitudes', async (req, res) => {
