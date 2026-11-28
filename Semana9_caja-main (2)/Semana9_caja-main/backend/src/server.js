@@ -314,7 +314,7 @@ app.post('/api/empleado/solicitudes/:id/atender', auth, allow('administrador','e
 });
 app.post('/api/empleado/recargas/:id/atender', auth, allow('administrador','empleado'), async (req, res) => {
   try {
-    const rows = await sql()`UPDATE recargas_tarjeta SET estado = 'atendido', id_empleado = ${req.user.id}, turno_gestion = COALESCE(${req.user.turno || null}, turno_gestion) WHERE id = ${Number(req.params.id)} AND estado_pago = 'pagado' AND estado <> 'atendido' AND (id_empleado IS NULL OR id_empleado = ${req.user.id}) RETURNING id, codigo_seguimiento, estado`;
+    const rows = await sql()`UPDATE recargas_tarjeta SET estado = 'atendido', id_empleado = ${req.user.id}, turno_gestion = COALESCE(${req.user.turno || null}, turno_gestion) WHERE id = ${Number(req.params.id)} AND estado <> 'atendido' AND (id_empleado IS NULL OR id_empleado = ${req.user.id} OR turno_gestion = ${req.user.turno || null}) RETURNING id, codigo_seguimiento, estado`;
     if (!rows[0]) return res.status(404).json({ error: 'La recarga ya fue atendida o está asignada a otro empleado.' });
     res.json({ recarga: rows[0] });
   } catch { res.status(500).json({ error: 'No se pudo actualizar la recarga.' }); }
