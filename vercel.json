@@ -1,0 +1,9 @@
+{
+  "installCommand": "npm --prefix \"Semana9_caja-main (2)/Semana9_caja-main/\" install",
+  "buildCommand": "npm --prefix \"Semana9_caja-main (2)/Semana9_caja-main/\" run build",
+  "outputDirectory": "Semana9_caja-main (2)/Semana9_caja-main/frontend/dist",
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index.js" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ]
+}
