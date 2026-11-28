@@ -22,7 +22,7 @@ function App() {
       <Link className="brand" to="/"><span className="brand-icon"><BusFront size={23}/></span><span>Metro<span className="brand-accent">Bus</span><small>LIMA · TRANSPORTE INTELIGENTE</small></span></Link>
       <button className="mobile-toggle" onClick={() => setMenu(!menu)} aria-label="Abrir menú">{menu ? <X/> : <Menu/>}</button>
       <nav className={menu ? 'nav-links open' : 'nav-links'}>{nav.map(([label,path]) => <NavLink key={path} to={path} onClick={() => setMenu(false)}>{label}</NavLink>)}
-        {user ? <><NavLink to="/panel">Mi panel</NavLink>{['administrador','cajero','empleado'].includes(user.rol)&&<NavLink to="/caja">Caja</NavLink>}<button className="nav-login" onClick={logout}><LogOut size={16}/> Salir</button></> : <NavLink className="nav-login" to="/login"><LogIn size={16}/> Ingresar</NavLink>}
+        {user ? <><NavLink to="/panel">Mi panel</NavLink>{['administrador','cajero'].includes(user.rol)&&<NavLink to="/caja">Caja</NavLink>}<button className="nav-login" onClick={logout}><LogOut size={16}/> Salir</button></> : <NavLink className="nav-login" to="/login"><LogIn size={16}/> Ingresar</NavLink>}
       </nav>
     </div></header>
     <Routes>
